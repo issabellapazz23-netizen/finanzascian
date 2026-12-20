@@ -1,9 +1,8 @@
 import { ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 import { formatCOP } from '../lib/format';
-import { calcularCuotaMensual } from '../lib/finance';
 
 export default function CalendarioTab({ ctx }) {
-  const { calCells, calMonth, calYear, calendarData, deudas, isCurrentMonthView, monthNames, nowDate, selectedDay, selectedDayInfo, setCalMonth, setCalYear, setSelectedDay, weekDays } = ctx;
+  const { calCells, calMonth, calYear, calendarData, isCurrentMonthView, monthNames, nowDate, selectedDay, selectedDayInfo, setCalMonth, setCalYear, setSelectedDay, weekDays } = ctx;
   return (
 
           <div className="space-y-6">
@@ -97,7 +96,7 @@ export default function CalendarioTab({ ctx }) {
                           selectedDay === item.day ? 'text-brand-100' : 'text-slate-500'
                         }`}
                       >
-                        {item.pagos.map((p) => p.card.nombre).join(', ')}
+                        {item.pagos.map((p) => p.nombre).join(', ')}
                       </span>
                     </button>
                   ))}
@@ -167,6 +166,8 @@ export default function CalendarioTab({ ctx }) {
                             <div className="text-[9px] font-bold px-1 rounded bg-brand-600 text-white truncate">
                               {info.totalPagarDia > 0
                                 ? formatCOP(info.totalPagarDia)
+                                : info.pagos.some((p) => p.items.length > 0)
+                                ? 'Pagado'
                                 : `Pago (${info.pagos.length})`}
                             </div>
                           )}
@@ -190,7 +191,7 @@ export default function CalendarioTab({ ctx }) {
                 {selectedDayInfo.pagos.length > 0 && (
                   <div className="p-4 rounded-xl bg-gradient-to-br from-brand-600 to-brand-700 text-white">
                     <span className="text-xs text-brand-100 block">
-                      Total exacto a pagar este día
+                      Pendiente por pagar este día
                     </span>
                     <span className="text-2xl font-bold">
                       {formatCOP(selectedDayInfo.totalPagarDia)}
@@ -221,40 +222,39 @@ export default function CalendarioTab({ ctx }) {
 
                     {selectedDayInfo.pagos.map((pago) => (
                       <div
-                        key={`pago-${pago.card.id}`}
+                        key={`pago-${pago.id}`}
                         className="p-3.5 rounded-xl bg-brand-50/70 border border-brand-200 space-y-2"
                       >
                         <div className="flex items-center justify-between">
                           <div>
                             <span className="text-[10px] font-bold uppercase text-brand-700">
-                              Fecha límite de pago
+                              {pago.card ? 'Fecha límite de pago' : 'Cobro programado'}
                             </span>
-                            <p className="font-bold text-slate-900 text-sm">{pago.card.nombre}</p>
+                            <p className="font-bold text-slate-900 text-sm">{pago.nombre}</p>
                           </div>
                           <span className="font-bold text-brand-800 text-sm">
                             {formatCOP(pago.montoTotal)}
                           </span>
                         </div>
-                        {pago.deudas.length === 0 ? (
+                        {pago.items.length === 0 ? (
                           <p className="text-xs text-slate-500">
-                            No hay deudas activas asignadas a esta tarjeta.
+                            No hay cobros programados en esta fecha.
                           </p>
                         ) : (
                           <ul className="space-y-1.5 pt-2 border-t border-brand-200/60">
-                            {pago.deudas.map((d) => {
-                              const { cuota } = calcularCuotaMensual(d.monto, d.interes, d.cuotas);
-                              return (
-                                <li
-                                  key={d.id}
-                                  className="flex items-center justify-between text-xs text-slate-700"
-                                >
-                                  <span className="truncate pr-2">
-                                    {d.nombre} ({(Number(d.cuotasPagadas) || 0) + 1}/{d.cuotas})
-                                  </span>
-                                  <strong className="shrink-0">{formatCOP(cuota)}</strong>
-                                </li>
-                              );
-                            })}
+                            {pago.items.map((it) => (
+                              <li
+                                key={it.key}
+                                className="flex items-center justify-between text-xs text-slate-700"
+                              >
+                                <span className={`truncate pr-2 ${it.pagado ? 'line-through text-slate-400' : ''}`}>
+                                  {it.nombre}
+                                  {it.kind === 'cuota' ? ` (${it.cuotaN}/${it.cuotasTotal})` : ''}
+                                  {it.pagado ? ' · pagado' : ''}
+                                </span>
+                                <strong className="shrink-0">{formatCOP(it.monto)}</strong>
+                              </li>
+                            ))}
                           </ul>
                         )}
                       </div>

@@ -18,4 +18,7 @@ export const CHART_COLORS = {
   ingresos: '#0891b2',
   gastos: '#06b6d4',
   cuotas: '#0e7490',
+  presupuesto: '#0891b2',
+  programado: '#a5f3fc',
+  gastado: '#0e7490',
 };

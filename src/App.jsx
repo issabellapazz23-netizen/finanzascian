@@ -1,11 +1,21 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { collection, doc, addDoc, setDoc, deleteDoc, updateDoc, onSnapshot } from 'firebase/firestore';
-import { Wallet, TrendingUp, CreditCard, Camera, LogOut, LayoutDashboard, Calendar, RefreshCw, Landmark } from 'lucide-react';
+import { collection, doc, addDoc, setDoc, deleteDoc, updateDoc, onSnapshot, increment } from 'firebase/firestore';
+import { Wallet, TrendingUp, CreditCard, Camera, LogOut, LayoutDashboard, Calendar, RefreshCw, Landmark, Banknote, PiggyBank } from 'lucide-react';
 import { auth, db, appId } from './firebase';
 import { getTodayISO } from './lib/format';
 import { calcularCuotaMensual } from './lib/finance';
 import { getSafeDayInMonth } from './lib/cards';
+import {
+  calcularPrimerCobro,
+  calcularMes,
+  calcularComprometido,
+  entraAlSiguienteCiclo,
+  findCard,
+  getCargos,
+  monthKey,
+  parseISO,
+} from './lib/ciclos';
 import { scanReceipt } from './lib/scanner';
 import { APP, DEFAULTS, CHART_COLORS } from './config';
 
@@ -17,6 +27,8 @@ import GastosTab from './components/GastosTab.jsx';
 import DeudasTab from './components/DeudasTab.jsx';
 import TarjetasTab from './components/TarjetasTab.jsx';
 import CalendarioTab from './components/CalendarioTab.jsx';
+import SaldosTab from './components/SaldosTab.jsx';
+import AhorroTab from './components/AhorroTab.jsx';
 import PresupuestoModal from './components/PresupuestoModal.jsx';
 
 export default function App() {
@@ -29,6 +41,9 @@ export default function App() {
   const [gastos, setGastos] = useState([]);
   const [deudas, setDeudas] = useState([]);
   const [cards, setCards] = useState([]);
+  const [ahorros, setAhorros] = useState([]);
+  const [saldos, setSaldos] = useState({ fisico: 0, digital: 0 });
+  const [metodoPago, setMetodoPago] = useState('digital');
   const [presupuestoConfig, setPresupuestoConfig] = useState({
     presupuestoBase: 0,
     usarIngresosComoBase: true,
@@ -47,6 +62,8 @@ export default function App() {
   const [gastoEntidad, setGastoEntidad] = useState('');
   const [gastoCuotas, setGastoCuotas] = useState(DEFAULTS.cuotas);
   const [gastoInteres, setGastoInteres] = useState('0');
+  const [gastoCobroManual, setGastoCobroManual] = useState('');
+  const [gastoPagarAhora, setGastoPagarAhora] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanPreview, setScanPreview] = useState(null);
   const fileInputCameraRef = useRef(null);
@@ -59,6 +76,7 @@ export default function App() {
   const [deudaMonto, setDeudaMonto] = useState('');
   const [deudaInteres, setDeudaInteres] = useState(DEFAULTS.interesDeuda);
   const [deudaCuotas, setDeudaCuotas] = useState(DEFAULTS.cuotas);
+  const [deudaCobroManual, setDeudaCobroManual] = useState('');
 
   const [editingCardId, setEditingCardId] = useState(null);
   const [cardNombre, setCardNombre] = useState('');
@@ -71,6 +89,9 @@ export default function App() {
   const [calYear, setCalYear] = useState(nowDate.getFullYear());
   const [calMonth, setCalMonth] = useState(nowDate.getMonth());
   const [selectedDay, setSelectedDay] = useState(nowDate.getDate());
+
+  const [resYear, setResYear] = useState(nowDate.getFullYear());
+  const [resMonth, setResMonth] = useState(nowDate.getMonth());
 
   const [showPresupuestoModal, setShowPresupuestoModal] = useState(false);
   const [tempPresupuesto, setTempPresupuesto] = useState('');
@@ -94,6 +115,8 @@ export default function App() {
       setGastos([]);
       setDeudas([]);
       setCards([]);
+      setAhorros([]);
+      setSaldos({ fisico: 0, digital: 0 });
       return;
     }
 
@@ -110,6 +133,33 @@ export default function App() {
       uid,
       'configuracion',
       'presupuesto'
+    );
+
+    const ahorrosRef = collection(db, 'artifacts', appId, 'users', uid, 'ahorros');
+    const saldosDocRef = doc(db, 'artifacts', appId, 'users', uid, 'configuracion', 'saldos');
+
+    const unsubAhorros = onSnapshot(
+      ahorrosRef,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort(
+            (a, b) =>
+              (b.fecha || '').localeCompare(a.fecha || '') ||
+              (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+        setAhorros(list);
+      },
+      (err) => console.error('Error leyendo ahorros:', err)
+    );
+
+    const unsubSaldos = onSnapshot(
+      saldosDocRef,
+      (docSnap) => {
+        const data = docSnap.exists() ? docSnap.data() : {};
+        setSaldos({ fisico: Number(data.fisico) || 0, digital: Number(data.digital) || 0 });
+      },
+      (err) => console.error('Error leyendo saldos:', err)
     );
 
     const unsubIng = onSnapshot(
@@ -172,8 +222,57 @@ export default function App() {
       unsubDeudas();
       unsubCards();
       unsubConfig();
+      unsubAhorros();
+      unsubSaldos();
     };
   }, [user]);
+
+  // Fecha del primer cobro del formulario de gastos (según tarjeta y fecha de corte)
+  const gastoCardSel = cards.find((c) => c.id === gastoCardId);
+  const gastoCobroAuto = calcularPrimerCobro(
+    gastoFecha,
+    gastoCardSel,
+    gastoTipo === 'deuda' ? 1 : 0
+  );
+  const gastoCobroEfectivo = gastoCobroManual || gastoCobroAuto;
+  const gastoSiguienteCiclo = entraAlSiguienteCiclo(gastoFecha, gastoCardSel);
+
+  // Fecha del primer cobro del formulario de deudas
+  const deudaCardSel = cards.find((c) => c.id === deudaCardId);
+  const deudaCobroAuto = calcularPrimerCobro(deudaFecha, deudaCardSel, 1);
+  const deudaCobroEfectivo = deudaCobroManual || deudaCobroAuto;
+  const deudaSiguienteCiclo = entraAlSiguienteCiclo(deudaFecha, deudaCardSel);
+
+  const cargos = useMemo(() => getCargos(gastos, deudas, cards), [gastos, deudas, cards]);
+  const mesKey = monthKey(resYear, resMonth);
+  const mes = useMemo(
+    () => calcularMes(cargos, ingresos, presupuestoConfig, mesKey),
+    [cargos, ingresos, presupuestoConfig, mesKey]
+  );
+  const anio = useMemo(
+    () =>
+      Array.from({ length: 12 }, (_, m) =>
+        calcularMes(cargos, ingresos, presupuestoConfig, monthKey(resYear, m))
+      ),
+    [cargos, ingresos, presupuestoConfig, resYear]
+  );
+
+  // Saldo real = lo que realmente tienes (físico + digital); solo baja cuando pagas.
+  // Saldo virtual = saldo real menos todo lo registrado y aún sin pagar.
+  const comprometido = useMemo(() => calcularComprometido(cargos), [cargos]);
+  const saldoReal = saldos.fisico + saldos.digital;
+  const saldoVirtual = saldoReal - comprometido.total;
+  const totalAhorro = ahorros.reduce(
+    (acc, a) => acc + (a.tipo === 'retiro' ? -1 : 1) * (Number(a.monto) || 0),
+    0
+  );
+  const saldosInfo = {
+    fisico: saldos.fisico,
+    digital: saldos.digital,
+    real: saldoReal,
+    virtual: saldoVirtual,
+    comprometido,
+  };
 
   const totales = useMemo(() => {
     const ingFijos = ingresos
@@ -184,10 +283,6 @@ export default function App() {
       .reduce((acc, i) => acc + (Number(i.monto) || 0), 0);
     const totalIngresos = ingFijos + ingTemporales;
 
-    const totalGastosUsuales = gastos
-      .filter((g) => g.tipo !== 'deuda')
-      .reduce((acc, g) => acc + (Number(g.monto) || 0), 0);
-
     const totalCuotasDeudas = deudas
       .filter((d) => (Number(d.cuotasPagadas) || 0) < (Number(d.cuotas) || 1))
       .reduce((acc, d) => {
@@ -195,37 +290,22 @@ export default function App() {
         return acc + cuota;
       }, 0);
 
-    const presupuestoAsignado = presupuestoConfig.usarIngresosComoBase
-      ? totalIngresos
-      : Number(presupuestoConfig.presupuestoBase) || 0;
-
-    const totalComprometido = totalGastosUsuales + totalCuotasDeudas;
-    const presupuestoDisponible = presupuestoAsignado - totalComprometido;
-    const porcentajeUsado =
-      presupuestoAsignado > 0
-        ? Math.min(100, Math.round((totalComprometido / presupuestoAsignado) * 100))
-        : totalComprometido > 0
-        ? 100
-        : 0;
-
     return {
       ingFijos,
       ingTemporales,
       totalIngresos,
-      totalGastosUsuales,
       totalCuotasDeudas,
-      presupuestoAsignado,
-      totalComprometido,
-      presupuestoDisponible,
-      porcentajeUsado,
+      presupuestoAsignado: mes.presupuesto,
     };
-  }, [ingresos, gastos, deudas, presupuestoConfig]);
+  }, [ingresos, deudas, mes]);
 
-  const chartData = [
-    { name: 'Ingresos', valor: totales.totalIngresos, fill: CHART_COLORS.ingresos },
-    { name: 'Gastos', valor: totales.totalGastosUsuales, fill: CHART_COLORS.gastos },
-    { name: 'Cuotas Deuda', valor: Math.round(totales.totalCuotasDeudas), fill: CHART_COLORS.cuotas },
-  ];
+  const MESES_CORTOS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+  const chartData = anio.map((m, i) => ({
+    name: MESES_CORTOS[i],
+    Presupuesto: Math.round(m.presupuesto),
+    Programado: Math.round(m.programado),
+    Gastado: Math.round(m.gastado),
+  }));
 
   const calendarData = useMemo(() => {
     const eventsByDay = {};
@@ -235,35 +315,44 @@ export default function App() {
       }
       return eventsByDay[day];
     };
-
-    const activeDeudas = deudas.filter(
-      (d) => (Number(d.cuotasPagadas) || 0) < (Number(d.cuotas) || 1)
-    );
+    const ensurePago = (day, card, entidad) => {
+      const ev = ensureDay(day);
+      const id = card ? card.id : `sin-${entidad || ''}`;
+      let pago = ev.pagos.find((p) => p.id === id);
+      if (!pago) {
+        pago = {
+          id,
+          card: card || null,
+          nombre: card ? card.nombre : entidad || 'Pagos sin tarjeta',
+          items: [],
+          montoTotal: 0,
+          pendiente: 0,
+        };
+        ev.pagos.push(pago);
+      }
+      return { ev, pago };
+    };
 
     cards.forEach((card) => {
-      const diaCorte = getSafeDayInMonth(calYear, calMonth, card.diaCorte);
-      const diaLimite = getSafeDayInMonth(calYear, calMonth, card.diaLimite);
-
-      const corteEntry = ensureDay(diaCorte);
-      corteEntry.cortes.push(card);
-
-      const deudasTarjeta = activeDeudas.filter(
-        (d) => d.cardId === card.id || (!d.cardId && d.entidad?.toLowerCase() === card.nombre?.toLowerCase())
-      );
-
-      const montoTotalTarjeta = deudasTarjeta.reduce((acc, d) => {
-        const { cuota } = calcularCuotaMensual(d.monto, d.interes, d.cuotas);
-        return acc + cuota;
-      }, 0);
-
-      const pagoEntry = ensureDay(diaLimite);
-      pagoEntry.pagos.push({
-        card,
-        deudas: deudasTarjeta,
-        montoTotal: montoTotalTarjeta,
-      });
-      pagoEntry.totalPagarDia += montoTotalTarjeta;
+      ensureDay(getSafeDayInMonth(calYear, calMonth, card.diaCorte)).cortes.push(card);
+      ensurePago(getSafeDayInMonth(calYear, calMonth, card.diaLimite), card);
     });
+
+    const key = monthKey(calYear, calMonth);
+    cargos
+      .filter((c) => (c.fecha || '').slice(0, 7) === key)
+      // Los gastos pagados sin tarjeta no tienen nada pendiente que mostrar en el calendario
+      .filter((c) => c.kind === 'cuota' || c.cardId || findCard(c, cards) || !c.pagado)
+      .forEach((c) => {
+        const card = findCard(c, cards);
+        const { ev, pago } = ensurePago(parseISO(c.fecha).d, card, c.entidad);
+        pago.items.push(c);
+        pago.montoTotal += c.monto;
+        if (!c.pagado) {
+          pago.pendiente += c.monto;
+          ev.totalPagarDia += c.monto;
+        }
+      });
 
     const proximosPagos = Object.entries(eventsByDay)
       .filter(([, info]) => info.pagos.length > 0)
@@ -275,7 +364,7 @@ export default function App() {
       .sort((a, b) => a.day - b.day);
 
     return { eventsByDay, proximosPagos };
-  }, [cards, deudas, calYear, calMonth]);
+  }, [cards, cargos, calYear, calMonth]);
 
   const handleReceiptImage = async (e) => {
     const file = e.target.files?.[0];
@@ -332,41 +421,69 @@ export default function App() {
     }
   };
 
+  const userPath = (...parts) => ['artifacts', appId, 'users', user.uid, ...parts];
+
+  // Suma o resta dinero del saldo físico o digital (delta negativo = pago)
+  const ajustarSaldo = (metodo, delta) =>
+    setDoc(
+      doc(db, ...userPath('configuracion', 'saldos')),
+      { [metodo]: increment(delta) },
+      { merge: true }
+    );
+
   const handleAgregarGasto = async (e) => {
     e.preventDefault();
     if (!user || !gastoNombre.trim() || !Number(gastoMonto)) return;
     try {
       const uid = user.uid;
-      const selectedCard = cards.find((c) => c.id === gastoCardId);
-      const resolvedEntidad =
-        gastoTipo === 'deuda'
-          ? selectedCard
-            ? selectedCard.nombre
-            : gastoEntidad.trim() || 'Entidad no especificada'
-          : '';
+      const esDeuda = gastoTipo === 'deuda';
+      const selectedCard = gastoCardSel;
+      const resolvedEntidad = selectedCard
+        ? selectedCard.nombre
+        : esDeuda
+        ? gastoEntidad.trim() || 'Entidad no especificada'
+        : '';
+      const fechaCobro = gastoCobroEfectivo;
+      const diaCobro = gastoCobroManual
+        ? parseISO(gastoCobroManual).d
+        : selectedCard
+        ? Number(selectedCard.diaLimite)
+        : parseISO(fechaCobro).d;
+      const pagarAhora = !esDeuda && !selectedCard && gastoPagarAhora;
+      const monto = Number(gastoMonto);
+      const hoy = getTodayISO();
 
       await addDoc(collection(db, 'artifacts', appId, 'users', uid, 'gastos'), {
         nombre: gastoNombre.trim(),
-        monto: Number(gastoMonto),
+        monto,
         fecha: gastoFecha,
+        fechaCobro,
         tipo: gastoTipo,
-        cardId: gastoTipo === 'deuda' && selectedCard ? selectedCard.id : '',
+        cardId: selectedCard ? selectedCard.id : '',
         entidad: resolvedEntidad,
-        cuotas: gastoTipo === 'deuda' ? Math.max(1, parseInt(gastoCuotas, 10) || 1) : 1,
-        interes: gastoTipo === 'deuda' ? Number(gastoInteres) || 0 : 0,
+        cuotas: esDeuda ? Math.max(1, parseInt(gastoCuotas, 10) || 1) : 1,
+        interes: esDeuda ? Number(gastoInteres) || 0 : 0,
+        pagado: pagarAhora,
+        fechaPago: pagarAhora ? hoy : '',
+        metodoPago: pagarAhora ? metodoPago : '',
         createdAt: new Date().toISOString(),
       });
 
-      if (gastoTipo === 'deuda') {
+      if (pagarAhora) await ajustarSaldo(metodoPago, -Math.round(monto));
+
+      if (esDeuda) {
         await addDoc(collection(db, 'artifacts', appId, 'users', uid, 'deudas'), {
           nombre: gastoNombre.trim(),
           cardId: selectedCard ? selectedCard.id : '',
           entidad: resolvedEntidad,
           fechaCompra: gastoFecha,
-          monto: Number(gastoMonto),
+          fechaPrimerCobro: fechaCobro,
+          diaCobro,
+          monto,
           interes: Number(gastoInteres) || 0,
           cuotas: Math.max(1, parseInt(gastoCuotas, 10) || 1),
           cuotasPagadas: 0,
+          pagosCuotas: [],
           origen: 'gasto',
           createdAt: new Date().toISOString(),
         });
@@ -379,15 +496,52 @@ export default function App() {
       setGastoInteres('0');
       setGastoCuotas(DEFAULTS.cuotas);
       setGastoTipo('usual');
+      setGastoCobroManual('');
+      setGastoPagarAhora(false);
       setScanPreview(null);
       notify(
-        gastoTipo === 'deuda'
-          ? 'Gasto y deuda registrados. Cuota vinculada al calendario y descontada del presupuesto.'
-          : 'Gasto usual descontado del presupuesto.',
+        esDeuda
+          ? 'Deuda registrada. Su primer cobro quedó programado y ya se descuenta del saldo virtual.'
+          : pagarAhora
+          ? 'Gasto registrado y pagado: se descontó del saldo real y del virtual.'
+          : 'Gasto registrado como cobro pendiente: ya se descuenta del saldo virtual.',
         'success'
       );
     } catch (err) {
       notify('No se pudo guardar el gasto.', 'error');
+    }
+  };
+
+  const handlePagarGasto = async (g) => {
+    if (!user || g.tipo === 'deuda' || g.pagado !== false) return;
+    try {
+      await updateDoc(doc(db, ...userPath('gastos', g.id)), {
+        pagado: true,
+        fechaPago: getTodayISO(),
+        metodoPago,
+      });
+      await ajustarSaldo(metodoPago, -Math.round(Number(g.monto) || 0));
+      notify(
+        `Pagado con saldo ${metodoPago === 'fisico' ? 'físico' : 'digital'}. Se descontó del saldo real.`,
+        'success'
+      );
+    } catch (err) {
+      notify('No se pudo marcar el gasto como pagado.', 'error');
+    }
+  };
+
+  const handleDesmarcarGasto = async (g) => {
+    if (!user || g.tipo === 'deuda' || g.pagado === false) return;
+    try {
+      await updateDoc(doc(db, ...userPath('gastos', g.id)), {
+        pagado: false,
+        fechaPago: '',
+        metodoPago: '',
+      });
+      if (g.metodoPago) await ajustarSaldo(g.metodoPago, Math.round(Number(g.monto) || 0));
+      notify('Pago deshecho: el gasto vuelve a quedar pendiente y se devolvió el saldo.', 'success');
+    } catch (err) {
+      notify('No se pudo deshacer el pago.', 'error');
     }
   };
 
@@ -415,10 +569,17 @@ export default function App() {
         cardId: selectedCard ? selectedCard.id : '',
         entidad: resolvedEntidad,
         fechaCompra: deudaFecha,
+        fechaPrimerCobro: deudaCobroEfectivo,
+        diaCobro: deudaCobroManual
+          ? parseISO(deudaCobroManual).d
+          : selectedCard
+          ? Number(selectedCard.diaLimite)
+          : parseISO(deudaCobroEfectivo).d,
         monto: Number(deudaMonto),
         interes: Number(deudaInteres) || 0,
         cuotas: Math.max(1, parseInt(deudaCuotas, 10) || 1),
         cuotasPagadas: 0,
+        pagosCuotas: [],
         origen: 'directo',
         createdAt: new Date().toISOString(),
       });
@@ -426,7 +587,8 @@ export default function App() {
       setDeudaCardId('');
       setDeudaEntidad('');
       setDeudaMonto('');
-      notify('Deuda agregada, cuota actualizada y reflejada en el calendario.', 'success');
+      setDeudaCobroManual('');
+      notify('Deuda agregada: su primer cobro quedó programado y ya se descuenta del saldo virtual.', 'success');
     } catch (err) {
       notify('No se pudo agregar la deuda.', 'error');
     }
@@ -438,13 +600,39 @@ export default function App() {
     const total = Number(deuda.cuotas) || 1;
     if (pagadas >= total) return;
     try {
-      await updateDoc(
-        doc(db, 'artifacts', appId, 'users', user.uid, 'deudas', deuda.id),
-        { cuotasPagadas: pagadas + 1 }
+      const monto = Math.round(calcularCuotaMensual(deuda.monto, deuda.interes, deuda.cuotas).cuota);
+      await updateDoc(doc(db, ...userPath('deudas', deuda.id)), {
+        cuotasPagadas: pagadas + 1,
+        pagosCuotas: [
+          ...(deuda.pagosCuotas || []),
+          { n: pagadas + 1, fecha: getTodayISO(), metodo: metodoPago, monto },
+        ],
+      });
+      await ajustarSaldo(metodoPago, -monto);
+      notify(
+        `Cuota ${pagadas + 1}/${total} pagada con saldo ${metodoPago === 'fisico' ? 'físico' : 'digital'}.`,
+        'success'
       );
-      notify(`Cuota ${pagadas + 1}/${total} marcada como pagada.`, 'success');
     } catch (err) {
       notify('Error al actualizar la cuota.', 'error');
+    }
+  };
+
+  const handleDeshacerCuota = async (deuda) => {
+    if (!user) return;
+    const pagadas = Number(deuda.cuotasPagadas) || 0;
+    if (pagadas <= 0) return;
+    try {
+      const pagos = deuda.pagosCuotas || [];
+      const ultimo = pagos[pagos.length - 1];
+      await updateDoc(doc(db, ...userPath('deudas', deuda.id)), {
+        cuotasPagadas: pagadas - 1,
+        pagosCuotas: pagos.slice(0, -1),
+      });
+      if (ultimo?.metodo) await ajustarSaldo(ultimo.metodo, Number(ultimo.monto) || 0);
+      notify('Última cuota deshecha y saldo devuelto.', 'success');
+    } catch (err) {
+      notify('No se pudo deshacer la cuota.', 'error');
     }
   };
 
@@ -550,6 +738,48 @@ export default function App() {
     }
   };
 
+  const handleGuardarSaldos = async (fisico, digital) => {
+    if (!user) return;
+    try {
+      await setDoc(
+        doc(db, ...userPath('configuracion', 'saldos')),
+        { fisico: Number(fisico) || 0, digital: Number(digital) || 0 },
+        { merge: true }
+      );
+      notify('Saldos actualizados.', 'success');
+    } catch (err) {
+      notify('No se pudieron guardar los saldos.', 'error');
+    }
+  };
+
+  const handleAgregarAhorro = async ({ tipo, monto, nota, fecha }) => {
+    if (!user || !Number(monto)) return false;
+    try {
+      await addDoc(collection(db, ...userPath('ahorros')), {
+        tipo,
+        monto: Number(monto),
+        nota: (nota || '').trim(),
+        fecha: fecha || getTodayISO(),
+        createdAt: new Date().toISOString(),
+      });
+      notify(tipo === 'retiro' ? 'Retiro de ahorro registrado.' : 'Ahorro registrado.', 'success');
+      return true;
+    } catch (err) {
+      notify('No se pudo guardar el movimiento de ahorro.', 'error');
+      return false;
+    }
+  };
+
+  const handleEliminarAhorro = async (id) => {
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, ...userPath('ahorros', id)));
+      notify('Movimiento de ahorro eliminado.', 'success');
+    } catch (err) {
+      notify('Error al eliminar el movimiento.', 'error');
+    }
+  };
+
   const handleLogout = async () => {
     await signOut(auth);
     notify('Sesión cerrada de forma segura.', 'success');
@@ -594,6 +824,8 @@ export default function App() {
     { id: 'deudas', label: 'Deudas', icon: CreditCard },
     { id: 'tarjetas', label: 'Tarjetas', icon: Landmark },
     { id: 'calendario', label: 'Calendario', icon: Calendar },
+    { id: 'saldos', label: 'Saldos', icon: Banknote },
+    { id: 'ahorro', label: 'Ahorro', icon: PiggyBank },
   ];
 
   const monthNames = [
@@ -616,6 +848,8 @@ export default function App() {
   };
 
   const ctx = {
+    ahorros,
+    anio,
     calCells,
     calMonth,
     calYear,
@@ -628,6 +862,10 @@ export default function App() {
     cards,
     chartData,
     deudaCardId,
+    deudaCobroAuto,
+    deudaCobroEfectivo,
+    deudaCobroManual,
+    deudaSiguienteCiclo,
     deudaCuotas,
     deudaEntidad,
     deudaFecha,
@@ -639,6 +877,11 @@ export default function App() {
     fileInputCameraRef,
     fileInputGalleryRef,
     gastoCardId,
+    gastoCobroAuto,
+    gastoCobroEfectivo,
+    gastoCobroManual,
+    gastoPagarAhora,
+    gastoSiguienteCiclo,
     gastoCuotas,
     gastoEntidad,
     gastoFecha,
@@ -647,7 +890,13 @@ export default function App() {
     gastoNombre,
     gastoTipo,
     gastos,
+    handleAgregarAhorro,
     handleAgregarDeuda,
+    handleDesmarcarGasto,
+    handleDeshacerCuota,
+    handleEliminarAhorro,
+    handleGuardarSaldos,
+    handlePagarGasto,
     handleAgregarGasto,
     handleAgregarIngreso,
     handleEditarCard,
@@ -666,16 +915,29 @@ export default function App() {
     ingTipo,
     ingresos,
     isCurrentMonthView,
+    mes,
+    mesKey,
+    metodoPago,
     monthNames,
     nowDate,
     previewDeudaDirecta,
     previewDeudaGasto,
+    resMonth,
+    resYear,
+    saldos,
+    saldosInfo,
     scanPreview,
     scanning,
     selectedDay,
     selectedDayInfo,
     setCalMonth,
     setCalYear,
+    setDeudaCobroManual,
+    setGastoCobroManual,
+    setGastoPagarAhora,
+    setMetodoPago,
+    setResMonth,
+    setResYear,
     setCardColor,
     setCardCorte,
     setCardCupo,
@@ -706,6 +968,7 @@ export default function App() {
     setShowPresupuestoModal,
     setTempPresupuesto,
     tempPresupuesto,
+    totalAhorro,
     totales,
     weekDays,
   };
@@ -793,9 +1056,13 @@ export default function App() {
         {activeTab === 'tarjetas' && <TarjetasTab ctx={ctx} />}
 
         {activeTab === 'calendario' && <CalendarioTab ctx={ctx} />}
+
+        {activeTab === 'saldos' && <SaldosTab ctx={ctx} />}
+
+        {activeTab === 'ahorro' && <AhorroTab ctx={ctx} />}
       </main>
 
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-brand-100 flex justify-around py-2 px-1 z-30">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-brand-100 flex overflow-x-auto py-2 px-1 z-30">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -803,7 +1070,7 @@ export default function App() {
             <button
               key={item.id}
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-semibold transition ${
+              className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-semibold transition shrink-0 flex-1 ${
                 active ? 'text-brand-700 bg-brand-50' : 'text-slate-500'
               }`}
             >

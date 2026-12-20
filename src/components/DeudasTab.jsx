@@ -1,18 +1,24 @@
-import { Trash2, CheckCircle2, Building2, Percent, Hash, Calculator } from 'lucide-react';
-import { formatCOP } from '../lib/format';
+import { Trash2, CheckCircle2, Building2, Percent, Hash, Calculator, Undo2, CalendarClock } from 'lucide-react';
+import { formatCOP, formatFecha } from '../lib/format';
 import { calcularCuotaMensual } from '../lib/finance';
+import { getFechaCuota } from '../lib/ciclos';
+import SaldosBanner from './SaldosBanner.jsx';
+import CobroFecha from './CobroFecha.jsx';
 
 export default function DeudasTab({ ctx }) {
-  const { cards, deudaCardId, deudaCuotas, deudaEntidad, deudaFecha, deudaInteres, deudaMonto, deudaNombre, deudas, handleAgregarDeuda, handleEliminarDeuda, handlePagarCuota, previewDeudaDirecta, setDeudaCardId, setDeudaCuotas, setDeudaEntidad, setDeudaFecha, setDeudaInteres, setDeudaMonto, setDeudaNombre, totales } = ctx;
+  const { cards, deudaCardId, deudaCobroAuto, deudaCobroEfectivo, deudaCobroManual, deudaCuotas, deudaEntidad, deudaFecha, deudaInteres, deudaMonto, deudaNombre, deudaSiguienteCiclo, deudas, handleAgregarDeuda, handleDeshacerCuota, handleEliminarDeuda, handlePagarCuota, previewDeudaDirecta, saldosInfo, setDeudaCardId, setDeudaCobroManual, setDeudaCuotas, setDeudaEntidad, setDeudaFecha, setDeudaInteres, setDeudaMonto, setDeudaNombre, totales } = ctx;
+  const deudaCardSel = cards.find((c) => c.id === deudaCardId);
   return (
 
           <div className="space-y-6">
             <div>
               <h2 className="text-2xl font-bold text-slate-900">Deudas y Calculadora de Cuotas</h2>
               <p className="text-sm text-slate-500">
-                Calcula el valor exacto de cada cuota mensual incluyendo intereses y descuéntalo automáticamente de tu presupuesto.
+                Calcula el valor exacto de cada cuota mensual con intereses. La próxima cuota se reserva en tu saldo virtual y se descuenta del saldo real cuando la pagas.
               </p>
             </div>
+
+            <SaldosBanner ctx={ctx} />
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <form
@@ -130,6 +136,17 @@ export default function DeudasTab({ ctx }) {
                   </div>
                 </div>
 
+                <CobroFecha
+                  titulo="Primer cobro"
+                  auto={deudaCobroAuto}
+                  efectivo={deudaCobroEfectivo}
+                  manual={deudaCobroManual}
+                  setManual={setDeudaCobroManual}
+                  card={deudaCardSel}
+                  siguienteCiclo={deudaSiguienteCiclo}
+                  fechaRegistro={deudaFecha}
+                />
+
                 <div className="p-4 rounded-xl bg-brand-50 border border-brand-200 space-y-1.5">
                   <div className="flex justify-between text-xs text-brand-800">
                     <span>Cuota mensual:</span>
@@ -140,6 +157,12 @@ export default function DeudasTab({ ctx }) {
                   <div className="flex justify-between text-xs text-brand-700">
                     <span>Total intereses:</span>
                     <span>{formatCOP(previewDeudaDirecta.totalIntereses)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-brand-700">
+                    <span>Saldo virtual tras registrar:</span>
+                    <span className="font-semibold">
+                      {formatCOP(saldosInfo.virtual)} → {formatCOP(saldosInfo.virtual - previewDeudaDirecta.cuota)}
+                    </span>
                   </div>
                   <div className="flex justify-between text-xs text-brand-700">
                     <span>Total a pagar:</span>
@@ -181,6 +204,7 @@ export default function DeudasTab({ ctx }) {
                       const totalCuotas = Number(d.cuotas) || 1;
                       const finalizada = pagadas >= totalCuotas;
                       const pct = Math.min(100, Math.round((pagadas / totalCuotas) * 100));
+                      const proximoCobro = finalizada ? null : getFechaCuota(d, cards, pagadas);
 
                       return (
                         <div
@@ -218,6 +242,13 @@ export default function DeudasTab({ ctx }) {
                             </div>
                           </div>
 
+                          {proximoCobro && (
+                            <p className="text-xs text-amber-800 flex items-center gap-1.5 mb-2">
+                              <CalendarClock className="w-3.5 h-3.5" />
+                              Cuota {pagadas + 1}/{totalCuotas} se cobra el <strong>{formatFecha(proximoCobro)}</strong>
+                            </p>
+                          )}
+
                           <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden mb-3">
                             <div
                               className="h-full bg-brand-600 rounded-full transition-all"
@@ -236,7 +267,17 @@ export default function DeudasTab({ ctx }) {
                                   className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold transition flex items-center gap-1"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  Pagar 1 cuota
+                                  Pagar cuota
+                                </button>
+                              )}
+                              {pagadas > 0 && (
+                                <button
+                                  onClick={() => handleDeshacerCuota(d)}
+                                  className="p-1.5 text-slate-400 hover:text-brand-600 rounded-lg hover:bg-brand-50 transition"
+                                  aria-label="Deshacer última cuota"
+                                  title="Deshacer última cuota y devolver el saldo"
+                                >
+                                  <Undo2 className="w-4 h-4" />
                                 </button>
                               )}
                               <button

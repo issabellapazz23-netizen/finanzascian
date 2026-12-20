@@ -29,6 +29,7 @@ finanzas-cian/
     │   ├── format.js          Formato de moneda y fecha de hoy
     │   ├── finance.js         Fórmula de la cuota mensual con interés
     │   ├── cards.js           Colores de tarjetas y ajuste de día al mes
+    │   ├── ciclos.js          Fecha de corte y primer cobro, cobros por mes, saldo virtual
     │   └── scanner.js         Reduce la foto y la envía al escáner
     └── components/
         ├── AuthScreen.jsx     Pantalla de iniciar sesión y crear cuenta
@@ -40,6 +41,10 @@ finanzas-cian/
         ├── DeudasTab.jsx      Pestaña Deudas
         ├── TarjetasTab.jsx    Pestaña Tarjetas
         ├── CalendarioTab.jsx  Pestaña Calendario
+        ├── SaldosTab.jsx      Pestaña Saldos (físico y digital)
+        ├── AhorroTab.jsx      Pestaña Ahorro (aparte de todo)
+        ├── SaldosBanner.jsx   Saldo real y virtual, y con qué saldo se paga
+        ├── CobroFecha.jsx     Fecha de cobro según el corte de la entidad
         └── PresupuestoModal.jsx  Ventana para ajustar el presupuesto
 ```
 
@@ -130,8 +135,18 @@ Están dentro del archivo de cada pestaña en `src/components/` (títulos, etiqu
 ### Fórmula de las cuotas
 `src/lib/finance.js`: usa cuota fija con interés compuesto mensual (sistema francés). Con interés 0 divide el monto entre las cuotas.
 
+### Saldo real, saldo virtual y cobros
+- **Saldo real** = saldo físico + saldo digital (pestaña Saldos). Solo baja cuando marcas un gasto o una cuota como pagado, y descuenta del saldo que elijas (Digital o Físico).
+- **Saldo virtual** = saldo real menos todo lo registrado que aún no has pagado: gastos usuales e inusuales pendientes y la próxima cuota de cada deuda activa. Baja apenas registras.
+- Todo gasto nuevo queda como **cobro pendiente**. Si no lleva tarjeta, puedes marcar "Ya lo pagué ahora".
+- **Fecha de cobro según el corte**: una compra hecha antes del día de corte entra al ciclo de ese mes; si se registra el mismo día de corte o después, el cobro pasa al ciclo siguiente. El pago cae en el día límite de la tarjeta. Si el día límite es menor o igual al de corte, cae en el mes siguiente al corte. Se puede cambiar la fecha a mano. La lógica está en `src/lib/ciclos.js` (`calcularPrimerCobro`).
+- Cada cuota de una deuda se cobra en el mes que le toca, desde el primer cobro.
+- El **Resumen** muestra por mes: presupuesto (lo que debías gastar), gastado (cobros de ese mes ya pagados) y sobra (presupuesto menos gastado), más lo programado y lo que falta por pagar. El cálculo está en `calcularMes` (`src/lib/ciclos.js`).
+- El **Ahorro** es independiente: no entra en el saldo real, el virtual ni el presupuesto.
+- Los gastos creados antes de esta versión se consideran ya pagados.
+
 ### Cálculo de totales y presupuesto
-`src/App.jsx`, bloque `totales` (usa `useMemo`): ingresos fijos y temporales, gastos usuales, cuotas de deudas activas, presupuesto disponible y porcentaje usado. El calendario se calcula en `calendarData`.
+`src/App.jsx`: `totales` (ingresos y cuotas de deudas activas), `mes` y `anio` (resumen mensual), `saldosInfo` (saldo real y virtual). El calendario se calcula en `calendarData`.
 
 ### Escáner de recibos
 - Instrucción que recibe la IA: constante `PROMPT` en `api/scan-receipt.js`.
@@ -148,7 +163,10 @@ artifacts/{VITE_APP_ID}/users/{uid}/
 ├── gastos/
 ├── deudas/
 ├── cards/
-└── configuracion/presupuesto
+├── ahorros/
+└── configuracion/
+    ├── presupuesto
+    └── saldos
 ```
 
 ## Problemas comunes
